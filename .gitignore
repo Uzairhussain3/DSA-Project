@@ -1,0 +1,26 @@
+# Compiled programs
+*.exe
+*.out
+*.o
+*.obj
+*.dll
+*.so
+*.dylib
+
+# IDE/editor files
+.vscode/
+.idea/
+*.user
+*.suo
+
+# Temporary and log files
+*.tmp
+*.log
+
+# OS-generated files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local audio library (do not commit music files)
+Songs/

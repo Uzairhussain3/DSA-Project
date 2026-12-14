@@ -1,0 +1,742 @@
+// ============================================================================
+// Music Playlist Manager (C++17) with Live miniaudio Playback (v3)
+// ============================================================================
+#define MINIAUDIO_IMPLEMENTATION
+#include "miniaudio.h"
+
+#include <iostream>
+#include <string>
+#include <vector>
+#include <list>
+#include <deque>
+#include <stack>
+#include <unordered_map>
+#include <map>
+#include <memory>
+#include <algorithm>
+#include <cctype>
+#include <random>
+#include <functional>
+#include <cstdio>
+#include <fstream>
+
+using namespace std;
+
+// ---------------------------------------------------------------- Global Audio State
+static ma_engine g_engine;
+static ma_sound g_currentSound;
+static bool g_soundLoaded = false;
+static bool g_audioInitialized = false;
+
+static void pauseConsole() {
+    cout << "\n [Press Enter to return to menu...]";
+    string dummy;
+    getline(cin, dummy);
+}
+
+bool initAudioEngine() {
+    if (ma_engine_init(NULL, &g_engine) == MA_SUCCESS) {
+        g_audioInitialized = true;
+        return true;
+    }
+    return false;
+}
+
+void stopAudio() {
+    if (g_soundLoaded) {
+        ma_sound_stop(&g_currentSound);
+        ma_sound_uninit(&g_currentSound);
+        g_soundLoaded = false;
+    }
+}
+
+void playAudioFile(const string& filePath) {
+    stopAudio(); // Stop any currently playing song
+
+    if (!g_audioInitialized) {
+        cout << " [ERROR] Audio engine is not initialized!\n";
+        return;
+    }
+
+    if (filePath.empty()) {
+        cout << " [INFO] No file path attached to this song.\n";
+        return;
+    }
+
+    // Verify if file actually exists on disk
+    ifstream checkFile(filePath);
+    if (!checkFile.is_open()) {
+        cout << " [ERROR] Cannot open file: \"" << filePath << "\"\n";
+        cout << "         -> Make sure the file exists in your project folder!\n";
+        return;
+    }
+    checkFile.close();
+
+    ma_result result = ma_sound_init_from_file(&g_engine, filePath.c_str(), 0, NULL, NULL, &g_currentSound);
+    if (result == MA_SUCCESS) {
+        g_soundLoaded = true;
+        ma_sound_start(&g_currentSound);
+        cout << " [SUCCESS] Sound stream started!\n";
+        cout << " [PLAYING AUDIO] " << filePath << "\n";
+    } else {
+        cout << " [ERROR] miniaudio failed to decode: " << filePath << " (Error code: " << result << ")\n";
+    }
+}
+
+// ---------------------------------------------------------------- Helpers
+static string toLower(string s) {
+    transform(s.begin(), s.end(), s.begin(),
+              [](unsigned char c) { return static_cast<char>(tolower(c)); });
+    return s;
+}
+
+static string fmtDuration(int sec) {
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%d:%02d", sec / 60, sec % 60);
+    return string(buf);
+}
+
+static int parseDuration(const string& s) {
+    try {
+        size_t colon = s.find(':');
+        if (colon == string::npos) {
+            int v = stoi(s);
+            return v > 0 ? v : -1;
+        }
+        int m = stoi(s.substr(0, colon));
+        int sec = stoi(s.substr(colon + 1));
+        if (m < 0 || sec < 0 || sec > 59 || (m == 0 && sec == 0)) return -1;
+        return m * 60 + sec;
+    } catch (...) {
+        return -1;
+    }
+}
+
+static string readLine(const string& prompt) {
+    cout << prompt;
+    string s;
+    if (!getline(cin, s)) {
+        cout << "\nInput closed. Exiting.\n";
+        exit(0);
+    }
+    size_t a = s.find_first_not_of(" \t\r\n");
+    if (a == string::npos) return "";
+    size_t b = s.find_last_not_of(" \t\r\n");
+    return s.substr(a, b - a + 1);
+}
+
+static int readInt(const string& prompt, int lo, int hi) {
+    while (true) {
+        string s = readLine(prompt);
+        try {
+            size_t pos;
+            int v = stoi(s, &pos);
+            if (pos == s.size() && v >= lo && v <= hi) return v;
+        } catch (...) {}
+        cout << " Please enter a number between " << lo << " and " << hi << ".\n";
+    }
+}
+
+static bool allDigits(const string& s) {
+    return !s.empty() && all_of(s.begin(), s.end(), [](unsigned char c) { return isdigit(c); });
+}
+
+// ---------------------------------------------------------------- Song
+struct Song {
+    string title;
+    string artist;
+    int duration = 0; // seconds
+    string filePath;  // relative/absolute path to MP3/WAV file
+};
+
+static bool sameSong(const Song& a, const Song& b) {
+    return toLower(a.title) == toLower(b.title) && toLower(a.artist) == toLower(b.artist);
+}
+
+static void printSong(const Song& s) {
+    cout << "\"" << s.title << "\" by " << s.artist << " [" << fmtDuration(s.duration) << "]";
+    if (!s.filePath.empty()) cout << " (File: " << s.filePath << ")";
+}
+
+// ------------------------------------------------------- Recently Played
+class RecentlyPlayed {
+    deque<Song> history_;
+    static const size_t CAPACITY = 10;
+public:
+    void add(const Song& s) {
+        for (auto it = history_.begin(); it != history_.end(); ++it) {
+            if (sameSong(*it, s)) {
+                history_.erase(it);
+                break;
+            }
+        }
+        history_.push_front(s);
+        if (history_.size() > CAPACITY) history_.pop_back();
+    }
+
+    void display() const {
+        if (history_.empty()) {
+            cout << " No songs played yet.\n";
+            return;
+        }
+        cout << " Recently played (most recent first):\n";
+        int i = 1;
+        for (const auto& s : history_) {
+            cout << " " << i++ << ". ";
+            printSong(s);
+            cout << "\n";
+        }
+    }
+};
+
+// --------------------------------------------------------------- Merge Sort
+using SongLess = function<bool(const Song&, const Song&)>;
+static void mergeSort(vector<Song>& a, int l, int r, const SongLess& less) {
+    if (l >= r) return;
+    int m = l + (r - l) / 2;
+    mergeSort(a, l, m, less);
+    mergeSort(a, m + 1, r, less);
+    vector<Song> tmp;
+    tmp.reserve(r - l + 1);
+    int i = l, j = m + 1;
+    while (i <= m && j <= r) {
+        if (less(a[j], a[i])) tmp.push_back(a[j++]);
+        else tmp.push_back(a[i++]);
+    }
+    while (i <= m) tmp.push_back(a[i++]);
+    while (j <= r) tmp.push_back(a[j++]);
+    for (int k = 0; k < static_cast<int>(tmp.size()); ++k) a[l + k] = tmp[k];
+}
+
+// --------------------------------------------------------------- Playlist
+enum class RepeatMode { Off, One, All };
+enum class SortKey { Title, Artist, Duration };
+
+class Playlist {
+    struct Node {
+        Song song;
+        Node* prev = nullptr;
+        Node* next = nullptr;
+        explicit Node(const Song& s) : song(s) {}
+    };
+
+    string name_;
+    Node* head_ = nullptr;
+    Node* tail_ = nullptr;
+    Node* current_ = nullptr;
+    size_t size_ = 0;
+    RepeatMode repeat_ = RepeatMode::Off;
+    stack<vector<Song>> undo_, redo_;
+    RecentlyPlayed* recent_;
+    mt19937 rng_{random_device{}()};
+
+    void append(const Song& s) {
+        Node* n = new Node(s);
+        if (!tail_) head_ = tail_ = n;
+        else {
+            tail_->next = n;
+            n->prev = tail_;
+            tail_ = n;
+        }
+        ++size_;
+    }
+
+    void clear() {
+        Node* n = head_;
+        while (n) {
+            Node* nx = n->next;
+            delete n;
+            n = nx;
+        }
+        head_ = tail_ = current_ = nullptr;
+        size_ = 0;
+    }
+
+    vector<Song> toVector() const {
+        vector<Song> v;
+        v.reserve(size_);
+        for (Node* n = head_; n; n = n->next) v.push_back(n->song);
+        return v;
+    }
+
+    void rebuild(const vector<Song>& v) {
+        bool had = current_ != nullptr;
+        Song cur;
+        if (had) cur = current_->song;
+        clear();
+        for (const auto& s : v) append(s);
+        if (had) {
+            for (Node* n = head_; n; n = n->next) {
+                if (sameSong(n->song, cur)) {
+                    current_ = n;
+                    break;
+                }
+            }
+        }
+    }
+
+    void saveState() {
+        undo_.push(toVector());
+        redo_ = stack<vector<Song>>();
+    }
+
+    void playNode(Node* n) {
+        current_ = n;
+        cout << "\n Now playing: ";
+        printSong(n->song);
+        cout << "\n";
+
+        // Play actual audio track
+        if (!n->song.filePath.empty()) {
+            playAudioFile(n->song.filePath);
+        } else {
+            cout << " (No audio file attached to this song)\n";
+        }
+
+        if (recent_) recent_->add(n->song);
+    }
+
+public:
+    Playlist(string name, RecentlyPlayed* recent) : name_(move(name)), recent_(recent) {}
+    ~Playlist() { clear(); }
+
+    const string& name() const { return name_; }
+    size_t size() const { return size_; }
+    bool empty() const { return size_ == 0; }
+
+    bool addSong(const Song& s) {
+        for (Node* n = head_; n; n = n->next) {
+            if (sameSong(n->song, s)) {
+                cout << " That song is already in the playlist.\n";
+                return false;
+            }
+        }
+        saveState();
+        append(s);
+        cout << " Added: ";
+        printSong(s);
+        cout << "\n";
+        return true;
+    }
+
+    bool removeSong(const string& key) {
+        Node* target = nullptr;
+        if (allDigits(key)) {
+            size_t pos = stoul(key);
+            if (pos >= 1 && pos <= size_) {
+                target = head_;
+                for (size_t i = 1; i < pos; ++i) target = target->next;
+            }
+        } else {
+            string k = toLower(key);
+            for (Node* n = head_; n; n = n->next) {
+                if (toLower(n->song.title) == k) {
+                    target = n;
+                    break;
+                }
+            }
+        }
+        if (!target) {
+            cout << " Song not found.\n";
+            return false;
+        }
+        saveState();
+        Song removed = target->song;
+        if (target->prev) target->prev->next = target->next;
+        else head_ = target->next;
+        if (target->next) target->next->prev = target->prev;
+        else tail_ = target->prev;
+
+        if (current_ == target) {
+            stopAudio();
+            current_ = target->next ? target->next : target->prev;
+        }
+
+        delete target;
+        --size_;
+        cout << " Removed: ";
+        printSong(removed);
+        cout << "\n";
+        return true;
+    }
+
+    void play() {
+        if (empty()) {
+            cout << " Playlist is empty. Please add songs first!\n";
+            return;
+        }
+        playNode(current_ ? current_ : head_);
+    }
+
+    void next() {
+        if (empty()) {
+            cout << " Playlist is empty.\n";
+            return;
+        }
+        if (!current_) return playNode(head_);
+        if (repeat_ == RepeatMode::One) return playNode(current_);
+        if (current_->next) return playNode(current_->next);
+        if (repeat_ == RepeatMode::All) return playNode(head_);
+        cout << " End of playlist reached.\n";
+        stopAudio();
+    }
+
+    void previous() {
+        if (empty()) {
+            cout << " Playlist is empty.\n";
+            return;
+        }
+        if (!current_) return playNode(tail_);
+        if (repeat_ == RepeatMode::One) return playNode(current_);
+        if (current_->prev) return playNode(current_->prev);
+        if (repeat_ == RepeatMode::All) return playNode(tail_);
+        cout << " Already at the first song.\n";
+    }
+
+    void setRepeat(RepeatMode m) {
+        repeat_ = m;
+        cout << " Repeat mode: " << repeatName() << "\n";
+    }
+
+    string repeatName() const {
+        switch (repeat_) {
+            case RepeatMode::One: return "Repeat current song";
+            case RepeatMode::All: return "Repeat entire playlist";
+            default: return "Off";
+        }
+    }
+
+    void shuffle() {
+        if (size_ < 2) {
+            cout << " Need at least 2 songs to shuffle.\n";
+            return;
+        }
+        saveState();
+        vector<Song> v = toVector();
+        for (int i = static_cast<int>(v.size()) - 1; i > 0; --i) {
+            uniform_int_distribution<int> d(0, i);
+            swap(v[i], v[d(rng_)]);
+        }
+        rebuild(v);
+        cout << " Playlist shuffled.\n";
+    }
+
+    void search(const string& query) const {
+        string q = toLower(query);
+        int found = 0;
+        int pos = 1;
+        for (Node* n = head_; n; n = n->next, ++pos) {
+            if (toLower(n->song.title).find(q) != string::npos ||
+                toLower(n->song.artist).find(q) != string::npos) {
+                cout << " " << pos << ". ";
+                printSong(n->song);
+                cout << "\n";
+                ++found;
+            }
+        }
+        if (!found) cout << " No matching songs.\n";
+        else cout << " " << found << " match(es) found.\n";
+    }
+
+    void sortBy(SortKey key, bool ascending) {
+        if (size_ < 2) {
+            cout << " Need at least 2 songs to sort.\n";
+            return;
+        }
+        saveState();
+        vector<Song> v = toVector();
+        SongLess less;
+        switch (key) {
+            case SortKey::Title:
+                less = [](const Song& a, const Song& b) { return toLower(a.title) < toLower(b.title); };
+                break;
+            case SortKey::Artist:
+                less = [](const Song& a, const Song& b) { return toLower(a.artist) < toLower(b.artist); };
+                break;
+            case SortKey::Duration:
+                less = [](const Song& a, const Song& b) { return a.duration < b.duration; };
+                break;
+        }
+        if (!ascending) {
+            SongLess base = less;
+            less = [base](const Song& a, const Song& b) { return base(b, a); };
+        }
+        mergeSort(v, 0, static_cast<int>(v.size()) - 1, less);
+        rebuild(v);
+        cout << " Playlist sorted.\n";
+    }
+
+    void undo() {
+        if (undo_.empty()) {
+            cout << " Nothing to undo.\n";
+            return;
+        }
+        redo_.push(toVector());
+        vector<Song> prev = undo_.top();
+        undo_.pop();
+        rebuild(prev);
+        cout << " Undo successful.\n";
+    }
+
+    void redo() {
+        if (redo_.empty()) {
+            cout << " Nothing to redo.\n";
+            return;
+        }
+        undo_.push(toVector());
+        vector<Song> nxt = redo_.top();
+        redo_.pop();
+        rebuild(nxt);
+        cout << " Redo successful.\n";
+    }
+
+    void display() const {
+        int total = 0;
+        for (Node* n = head_; n; n = n->next) total += n->song.duration;
+        cout << "\n Playlist: " << name_ << "\n";
+        cout << " Songs: " << size_ << " Total duration: " << fmtDuration(total)
+             << " Repeat: " << repeatName() << "\n";
+        if (empty()) {
+            cout << " (empty)\n";
+            return;
+        }
+        cout << " ------------------------------------------------------------\n";
+        int i = 1;
+        for (Node* n = head_; n; n = n->next, ++i) {
+            cout << (n == current_ ? " [*] " : "     ") << i << ". " << n->song.title << " | "
+                 << n->song.artist << " | " << fmtDuration(n->song.duration)
+                 << (n->song.filePath.empty() ? "" : " [Audio Attached]") << "\n";
+        }
+        cout << " ------------------------------------------------------------\n";
+    }
+
+    void showCurrent() const {
+        if (!current_) {
+            cout << " No song is currently selected.\n";
+            return;
+        }
+        cout << " Current song:\n Title : " << current_->song.title
+             << "\n Artist : " << current_->song.artist
+             << "\n Duration: " << fmtDuration(current_->song.duration)
+             << "\n Audio File: " << (current_->song.filePath.empty() ? "None" : current_->song.filePath) << "\n";
+    }
+};
+
+// ---------------------------------------------------------------- Users
+struct User {
+    string username;
+    size_t passHash;
+    RecentlyPlayed recent;
+    map<string, unique_ptr<Playlist>> playlists;
+};
+
+static size_t hashPassword(const string& pw) { return hash<string>{}("pl$alt::" + pw); }
+
+class UserManager {
+    unordered_map<string, unique_ptr<User>> users_;
+public:
+    bool registerUser(const string& name, const string& pw) {
+        if (name.empty() || pw.empty()) {
+            cout << " Username and password cannot be empty.\n";
+            return false;
+        }
+        string key = toLower(name);
+        if (users_.count(key)) {
+            cout << " Username already taken.\n";
+            return false;
+        }
+        auto u = make_unique<User>();
+        u->username = name;
+        u->passHash = hashPassword(pw);
+        users_[key] = move(u);
+        cout << " Registration successful. You can now log in.\n";
+        return true;
+    }
+
+    User* login(const string& name, const string& pw) {
+        auto it = users_.find(toLower(name));
+        if (it == users_.end() || it->second->passHash != hashPassword(pw)) {
+            cout << " Invalid username or password.\n";
+            return nullptr;
+        }
+        cout << " Welcome, " << it->second->username << "!\n";
+        return it->second.get();
+    }
+};
+
+// ---------------------------------------------------------------- Menus
+static void addSongFlow(Playlist& pl) {
+    Song s;
+    s.title = readLine(" Title: ");
+    s.artist = readLine(" Artist: ");
+    if (s.title.empty() || s.artist.empty()) {
+        cout << " Title and artist cannot be empty.\n";
+        return;
+    }
+    while (true) {
+        string d = readLine(" Duration (m:ss or seconds): ");
+        s.duration = parseDuration(d);
+        if (s.duration > 0) break;
+        cout << " Invalid duration.\n";
+    }
+
+    s.filePath = readLine(" Audio File Path (e.g. Songs/song1.mp3 or press Enter to skip): ");
+
+    pl.addSong(s);
+}
+
+static void loadSamples(Playlist& pl) {
+    const Song samples[] = {
+        {"Blinding Lights", "The Weeknd", 200, "Songs/song1.mp3"},
+        {"Shape of You", "Ed Sheeran", 234, "Songs/song2.mp3"},
+        {"Believer", "Imagine Dragons", 204, "Songs/song3.mp3"},
+        {"Levitating", "Dua Lipa", 203, "Songs/song4.mp3"},
+        {"Counting Stars", "OneRepublic", 257, "Songs/song5.mp3"}
+    };
+    for (const auto& s : samples) pl.addSong(s);
+}
+
+static void playlistMenu(Playlist& pl) {
+    while (true) {
+        cout << "\n=== Playlist: " << pl.name() << " ===\n"
+             << " 1. Add song                   2. Remove song\n"
+             << " 3. Play / current song        4. Next song\n"
+             << " 5. Previous song              6. Shuffle\n"
+             << " 7. Set repeat mode            8. Search songs\n"
+             << " 9. Sort songs                10. Undo\n"
+             << "11. Redo                      12. Display playlist details\n"
+             << "13. Song information          14. Load sample songs\n"
+             << "15. Stop Audio Playback        0. Back\n";
+        int choice = readInt("Choice: ", 0, 15);
+        switch (choice) {
+            case 1: addSongFlow(pl); pauseConsole(); break;
+            case 2: {
+                pl.display();
+                string k = readLine(" Enter song number or exact title to remove: ");
+                pl.removeSong(k);
+                pauseConsole();
+                break;
+            }
+            case 3: pl.play(); pauseConsole(); break;
+            case 4: pl.next(); pauseConsole(); break;
+            case 5: pl.previous(); pauseConsole(); break;
+            case 6: pl.shuffle(); pauseConsole(); break;
+            case 7: {
+                cout << " 1. Off  2. Repeat current song  3. Repeat entire playlist\n";
+                int c = readInt(" Choice: ", 1, 3);
+                pl.setRepeat(c == 1 ? RepeatMode::Off : c == 2 ? RepeatMode::One : RepeatMode::All);
+                pauseConsole();
+                break;
+            }
+            case 8: {
+                string q = readLine(" Search (title or artist): ");
+                if (q.empty()) cout << " Empty query.\n";
+                else pl.search(q);
+                pauseConsole();
+                break;
+            }
+            case 9: {
+                cout << " Sort by: 1. Title  2. Artist  3. Duration\n";
+                int k = readInt(" Choice: ", 1, 3);
+                cout << " Order: 1. Ascending  2. Descending\n";
+                int o = readInt(" Choice: ", 1, 2);
+                pl.sortBy(k == 1 ? SortKey::Title : k == 2 ? SortKey::Artist : SortKey::Duration, o == 1);
+                pauseConsole();
+                break;
+            }
+            case 10: pl.undo(); pauseConsole(); break;
+            case 11: pl.redo(); pauseConsole(); break;
+            case 12: pl.display(); pauseConsole(); break;
+            case 13: pl.showCurrent(); pauseConsole(); break;
+            case 14: loadSamples(pl); pauseConsole(); break;
+            case 15: stopAudio(); cout << " Audio playback stopped.\n"; pauseConsole(); break;
+            case 0: stopAudio(); return;
+        }
+    }
+}
+
+static void listPlaylists(const User& u) {
+    if (u.playlists.empty()) {
+        cout << " You have no playlists yet.\n";
+        return;
+    }
+    int i = 1;
+    for (const auto& kv : u.playlists)
+        cout << " " << i++ << ". " << kv.second->name() << " (" << kv.second->size() << " songs)\n";
+}
+
+static void userMenu(User& u) {
+    while (true) {
+        cout << "\n=== " << u.username << "'s Library ===\n"
+             << "1. Create playlist\n2. Open playlist\n3. Delete playlist\n"
+             << "4. List playlists\n5. Recently played songs\n0. Logout\n";
+        switch (readInt("Choice: ", 0, 5)) {
+            case 1: {
+                string n = readLine(" Playlist name: ");
+                if (n.empty()) cout << " Name cannot be empty.\n";
+                else if (u.playlists.count(n)) cout << " A playlist with that name exists.\n";
+                else {
+                    u.playlists[n] = make_unique<Playlist>(n, &u.recent);
+                    cout << " Playlist created.\n";
+                }
+                break;
+            }
+            case 2: {
+                listPlaylists(u);
+                if (u.playlists.empty()) break;
+                string n = readLine(" Enter playlist name: ");
+                auto it = u.playlists.find(n);
+                if (it == u.playlists.end()) cout << " Playlist not found.\n";
+                else playlistMenu(*it->second);
+                break;
+            }
+            case 3: {
+                listPlaylists(u);
+                if (u.playlists.empty()) break;
+                string n = readLine(" Enter playlist name to delete: ");
+                if (u.playlists.erase(n)) cout << " Playlist deleted.\n";
+                else cout << " Playlist not found.\n";
+                break;
+            }
+            case 4: listPlaylists(u); break;
+            case 5: u.recent.display(); break;
+            case 0: stopAudio(); cout << " Logged out.\n"; return;
+        }
+    }
+}
+
+int main() {
+    if (initAudioEngine()) {
+        cout << " [Audio Engine Initialized Successfully]\n";
+    } else {
+        cout << " [Warning: Failed to initialize Audio Engine]\n";
+    }
+
+    UserManager um;
+    cout << "========================================\n"
+         << "        MUSIC PLAYLIST MANAGER          \n"
+         << "========================================\n";
+
+    while (true) {
+        cout << "\n1. Register\n2. Login\n0. Exit\n";
+        switch (readInt("Choice: ", 0, 2)) {
+            case 1: {
+                string n = readLine(" Choose username: ");
+                string p = readLine(" Choose password: ");
+                um.registerUser(n, p);
+                break;
+            }
+            case 2: {
+                string n = readLine(" Username: ");
+                string p = readLine(" Password: ");
+                if (User* u = um.login(n, p)) userMenu(*u);
+                break;
+            }
+            case 0:
+                stopAudio();
+                if (g_audioInitialized) ma_engine_uninit(&g_engine);
+                cout << "Goodbye!\n";
+                return 0;
+        }
+    }
+}

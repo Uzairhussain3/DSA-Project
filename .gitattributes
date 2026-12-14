@@ -1,2 +1,6 @@
-# Auto detect text files and perform LF normalization
+# Normalize text files to LF in the repository.
 * text=auto
+*.cpp text eol=lf
+*.h   text eol=lf
+*.md  text eol=lf
+*.txt text eol=lf
