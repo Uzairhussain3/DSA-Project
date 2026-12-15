@@ -46,7 +46,7 @@ void stopAudio() {
     }
 }
 
-void playAudioFile(const string& filePath) {
+void playAudioFile(const string& filePath, bool loop = false){
     stopAudio(); // Stop any currently playing song
 
     if (!g_audioInitialized) {
@@ -70,11 +70,16 @@ void playAudioFile(const string& filePath) {
 
     ma_result result = ma_sound_init_from_file(&g_engine, filePath.c_str(), 0, NULL, NULL, &g_currentSound);
     if (result == MA_SUCCESS) {
-        g_soundLoaded = true;
-        ma_sound_start(&g_currentSound);
-        cout << " [SUCCESS] Sound stream started!\n";
-        cout << " [PLAYING AUDIO] " << filePath << "\n";
-    } else {
+    g_soundLoaded = true;
+
+    ma_sound_set_looping(&g_currentSound,
+                         loop ? MA_TRUE : MA_FALSE);
+
+    ma_sound_start(&g_currentSound);
+
+    cout << " [SUCCESS] Sound stream started!\n";
+    cout << " [PLAYING AUDIO] " << filePath << "\n";
+} else {
         cout << " [ERROR] miniaudio failed to decode: " << filePath << " (Error code: " << result << ")\n";
     }
 }
@@ -284,7 +289,7 @@ class Playlist {
 
         // Play actual audio track
         if (!n->song.filePath.empty()) {
-            playAudioFile(n->song.filePath);
+            playAudioFile(n->song.filePath, repeat_ == RepeatMode::One);
         } else {
             cout << " (No audio file attached to this song)\n";
         }
@@ -813,3 +818,4 @@ int main() {
         }
     }
 }
+
