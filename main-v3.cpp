@@ -315,47 +315,100 @@ public:
         return true;
     }
 
-    bool removeSong(const string& key) {
-        Node* target = nullptr;
-        if (allDigits(key)) {
-            size_t pos = stoul(key);
-            if (pos >= 1 && pos <= size_) {
-                target = head_;
-                for (size_t i = 1; i < pos; ++i) target = target->next;
-            }
-        } else {
-            string k = toLower(key);
-            for (Node* n = head_; n; n = n->next) {
-                if (toLower(n->song.title) == k) {
-                    target = n;
-                    break;
-                }
-            }
-        }
-        if (!target) {
-            cout << " Song not found.\n";
-            return false;
-        }
-        saveState();
-        Song removed = target->song;
-        if (target->prev) target->prev->next = target->next;
-        else head_ = target->next;
-        if (target->next) target->next->prev = target->prev;
-        else tail_ = target->prev;
+   bool removeSong(const string& key) {
 
-        if (current_ == target) {
-            stopAudio();
-            current_ = target->next ? target->next : target->prev;
-        }
-
-        delete target;
-        --size_;
-        cout << " Removed: ";
-        printSong(removed);
-        cout << "\n";
-        return true;
+    if (key.empty()) {
+        cout << " Please enter a song title or position.\n";
+        return false;
     }
 
+    Node* target = nullptr;
+
+    // Search by position
+    if (allDigits(key)) {
+
+        size_t pos;
+
+        try {
+            pos = stoul(key);
+        }
+        catch (...) {
+            cout << " Invalid position.\n";
+            return false;
+        }
+
+        if (pos < 1 || pos > size_) {
+            cout << " Invalid song position.\n";
+            return false;
+        }
+
+        target = head_;
+
+        for (size_t i = 1; i < pos; i++) {
+            target = target->next;
+        }
+    }
+
+    // Search by title
+    else {
+
+        string k = toLower(key);
+
+        for (Node* n = head_; n != nullptr; n = n->next) {
+
+            if (toLower(n->song.title) == k) {
+                target = n;
+                break;
+            }
+        }
+    }
+
+    // Song not found
+    if (target == nullptr) {
+        cout << " Song not found.\n";
+        return false;
+    }
+
+    // Save playlist for undo
+    saveState();
+
+    Song removed = target->song;
+
+    // Stop audio if removing current song
+    if (current_ == target) {
+        stopAudio();
+    }
+
+    // Update previous pointer
+    if (target->prev != nullptr) {
+        target->prev->next = target->next;
+    }
+    else {
+        head_ = target->next;
+    }
+
+    // Update next pointer
+    if (target->next != nullptr) {
+        target->next->prev = target->prev;
+    }
+    else {
+        tail_ = target->prev;
+    }
+
+    // Update current song pointer
+    if (current_ == target) {
+        current_ = target->next ? target->next : target->prev;
+    }
+
+    delete target;
+    size_--;
+
+    cout << " Removed: ";
+    printSong(removed);
+    cout << "\n";
+
+    return true;
+}
     void play() {
         if (empty()) {
             cout << " Playlist is empty. Please add songs first!\n";
