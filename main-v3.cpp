@@ -1,9 +1,5 @@
-// ============================================================================
-// Music Playlist Manager (C++17) with Live miniaudio Playback (v3)
-// ============================================================================
 #define MINIAUDIO_IMPLEMENTATION
 #include "miniaudio.h"
-
 #include <iostream>
 #include <string>
 #include <vector>
@@ -535,21 +531,25 @@ static size_t hashPassword(const string& pw) { return hash<string>{}("pl$alt::" 
 class UserManager {
     unordered_map<string, unique_ptr<User>> users_;
 public:
+    bool isUsernameTaken(const string& name) const {
+        return users_.count(toLower(name)) > 0;
+    }
+
     bool registerUser(const string& name, const string& pw) {
         if (name.empty() || pw.empty()) {
-            cout << " Username and password cannot be empty.\n";
+            cout << " [ERROR] Username and password cannot be empty.\n";
             return false;
         }
         string key = toLower(name);
         if (users_.count(key)) {
-            cout << " Username already taken.\n";
+            cout << " [ERROR] The username \"" << name << "\" is already taken. Please choose a different username!\n";
             return false;
         }
         auto u = make_unique<User>();
         u->username = name;
         u->passHash = hashPassword(pw);
         users_[key] = move(u);
-        cout << " Registration successful. You can now log in.\n";
+        cout << " [SUCCESS] Registration successful! You can now log in.\n";
         return true;
     }
 
@@ -721,8 +721,28 @@ int main() {
         cout << "\n1. Register\n2. Login\n0. Exit\n";
         switch (readInt("Choice: ", 0, 2)) {
             case 1: {
-                string n = readLine(" Choose username: ");
-                string p = readLine(" Choose password: ");
+                string n;
+                while (true) {
+                    n = readLine(" Choose username: ");
+                    if (n.empty()) {
+                        cout << " [ERROR] Username cannot be empty. Please try again.\n";
+                        continue;
+                    }
+                    if (um.isUsernameTaken(n)) {
+                        cout << " [ERROR] The username \"" << n << "\" is already taken. Please choose a different username!\n";
+                    } else {
+                        break; // Available username selected!
+                    }
+                }
+                string p;
+                while (true) {
+                    p = readLine(" Choose password: ");
+                    if (p.empty()) {
+                        cout << " [ERROR] Password cannot be empty. Please try again.\n";
+                        continue;
+                    }
+                    break;
+                }
                 um.registerUser(n, p);
                 break;
             }
