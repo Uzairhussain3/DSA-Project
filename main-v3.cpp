@@ -15,6 +15,8 @@
 #include <functional>
 #include <cstdio>
 #include <fstream>
+#include <cstdlib>
+#include <filesystem>
 
 namespace fs = std::filesystem;
 using namespace std;
