@@ -456,22 +456,54 @@ public:
         cout << " Playlist shuffled.\n";
     }
 
-    void search(const string& query) const {
-        string q = toLower(query);
-        int found = 0;
-        int pos = 1;
-        for (Node* n = head_; n; n = n->next, ++pos) {
-            if (toLower(n->song.title).find(q) != string::npos ||
-                toLower(n->song.artist).find(q) != string::npos) {
-                cout << " " << pos << ". ";
-                printSong(n->song);
-                cout << "\n";
-                ++found;
+    
+void search(const string& query, int searchType, bool exactDuration = false) const {
+    string q = toLower(query);
+    int found = 0;
+    int pos = 1;
+
+    int durationQuery = -1;
+
+    if (searchType == 3 && exactDuration) {
+        durationQuery = parseDuration(query);
+
+        if (durationQuery <= 0) {
+            cout << " Invalid duration format. Use m:ss or seconds.\n";
+            return;
+        }
+    }
+
+    for (Node* n = head_; n; n = n->next, ++pos) {
+        bool match = false;
+
+        if (searchType == 1) {
+            match = toLower(n->song.title).find(q) != string::npos;
+        }
+        else if (searchType == 2) {
+            match = toLower(n->song.artist).find(q) != string::npos;
+        }
+        else if (searchType == 3) {
+            if (exactDuration) {
+                match = n->song.duration == durationQuery;
+            }
+            else {
+                match = fmtDuration(n->song.duration).find(q) != string::npos;
             }
         }
-        if (!found) cout << " No matching songs.\n";
-        else cout << " " << found << " match(es) found.\n";
+
+        if (match) {
+            cout << " " << pos << ". ";
+            printSong(n->song);
+            cout << "\n";
+            ++found;
+        }
     }
+
+    if (!found)
+        cout << " No matching songs.\n";
+    else
+        cout << " " << found << " match(es) found.\n";
+}
 
     void sortBy(SortKey key, bool ascending) {
         if (size_ < 2) {
@@ -677,13 +709,38 @@ static void playlistMenu(Playlist& pl) {
                 pauseConsole();
                 break;
             }
-            case 8: {
-                string q = readLine(" Search (title or artist): ");
-                if (q.empty()) cout << " Empty query.\n";
-                else pl.search(q);
+           
+        case 8: {
+                 cout << " Search by:\n";
+                 cout << " 1. Song Title\n";
+                 cout << " 2. Artist Name\n";
+                 cout << " 3. Duration\n";
+
+                 int type = readInt(" Choose search type: ", 1, 3);
+
+                 string q = readLine(" Enter search query: ");
+
+                 if (q.empty()) {
+                 cout << " Empty search query.\n";
+                 }
+                 else {
+                 bool exact = false;
+
+                 if (type == 3) {
+                 cout << " 1. Exact duration\n";
+                 cout << " 2. Partial duration\n";
+
+                 int mode = readInt(" Choose search mode: ", 1, 2);
+                 exact = (mode == 1);
+        }
+
+                 pl.search(q, type, exact);
+    }
+
                 pauseConsole();
-                break;
-            }
+                 break;
+}
+
             case 9: {
                 cout << " Sort by: 1. Title  2. Artist  3. Duration\n";
                 int k = readInt(" Choice: ", 1, 3);
