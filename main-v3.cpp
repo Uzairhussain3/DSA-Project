@@ -196,6 +196,7 @@ class RecentlyPlayed {
     static const size_t CAPACITY = 10;
 public:
     void add(const Song& s) {
+        lock_guard<recursive_mutex> lock(g_mutex); // auto-play thread and menu can both reach this
         for (auto it = history_.begin(); it != history_.end(); ++it) {
             if (sameSong(*it, s)) {
                 history_.erase(it);
@@ -207,16 +208,21 @@ public:
     }
 
     void display() const {
+        lock_guard<recursive_mutex> lock(g_mutex);
         if (history_.empty()) {
             cout << " No songs played yet.\n";
             return;
         }
-        cout << " Recently played (most recent first):\n";
+        const size_t cap = CAPACITY;
+        cout << " Recently played (" << history_.size() << " of " << cap
+             << ", most recent first):\n";
         int i = 1;
         for (const auto& s : history_) {
-            cout << " " << i++ << ". ";
+            cout << " " << i << ". ";
             printSong(s);
+            if (i == 1) cout << "  <-- latest";
             cout << "\n";
+            ++i;
         }
     }
 };
@@ -572,8 +578,16 @@ public:
         Lock lock(g_mutex);
         int total = 0;
         for (Node* n = head_; n; n = n->next) total += n->song.duration;
+
+        // total as h:mm:ss once it reaches one hour (otherwise m:ss as before)
+        char totalBuf[32];
+        if (total >= 3600)
+            snprintf(totalBuf, sizeof(totalBuf), "%d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60);
+        else
+            snprintf(totalBuf, sizeof(totalBuf), "%d:%02d", total / 60, total % 60);
+
         cout << "\n Playlist: " << name_ << "\n";
-        cout << " Songs: " << size_ << " Total duration: " << fmtDuration(total)
+        cout << " Songs: " << size_ << " Total duration: " << totalBuf
              << " Repeat: " << repeatName() << "\n";
         if (empty()) {
             cout << " (empty)\n";
@@ -582,23 +596,45 @@ public:
         cout << " ------------------------------------------------------------\n";
         int i = 1;
         for (Node* n = head_; n; n = n->next, ++i) {
+            const string& path = n->song.filePath;
+            error_code ec;
+            const char* audioTag = path.empty() ? ""
+                                 : fs::is_regular_file(fs::path(path), ec) ? " [Audio Attached]"
+                                                                           : " [Audio Missing]";
             cout << (n == current_ ? " [*] " : "     ") << i << ". " << n->song.title << " | "
-                 << n->song.artist << " | " << fmtDuration(n->song.duration)
-                 << (n->song.filePath.empty() ? "" : " [Audio Attached]") << "\n";
+                 << n->song.artist << " | " << fmtDuration(n->song.duration) << audioTag << "\n";
         }
         cout << " ------------------------------------------------------------\n";
+        cout << " [*] = current song\n";
     }
 
     void showCurrent() const {
         Lock lock(g_mutex);
         if (!current_) {
-            cout << " No song is currently selected.\n";
+            cout << " Play a song first (option 3).\n";
             return;
         }
-        cout << " Current song:\n Title : " << current_->song.title
+
+        size_t position = 1;
+        for (Node* n = head_; n && n != current_; n = n->next) ++position;
+
+        // same wrap-around rule that next() / previous() use
+        Node* prevNode = current_->prev ? current_->prev : (repeat_ != RepeatMode::Off ? tail_ : nullptr);
+        Node* nextNode = current_->next ? current_->next : (repeat_ != RepeatMode::Off ? head_ : nullptr);
+
+        const string& path = current_->song.filePath;
+        error_code ec;
+        string audioInfo = path.empty() ? "None"
+                         : path + (fs::is_regular_file(fs::path(path), ec) ? " (found)" : " (missing)");
+
+        cout << " Current song:\n Position: " << position << " of " << size_
+             << "\n Title : " << current_->song.title
              << "\n Artist : " << current_->song.artist
              << "\n Duration: " << fmtDuration(current_->song.duration)
-             << "\n Audio File: " << (current_->song.filePath.empty() ? "None" : current_->song.filePath) << "\n";
+             << "\n Audio File: " << audioInfo
+             << "\n Previous: " << (prevNode ? prevNode->song.title + (current_->prev ? "" : " (wraps around)") : string("None (first song)"))
+             << "\n Next    : " << (nextNode ? nextNode->song.title + (current_->next ? "" : " (wraps around)") : string("None (last song)"))
+             << "\n";
     }
 };
 
