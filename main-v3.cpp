@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <fstream>
 
+namespace fs = std::filesystem;
 using namespace std;
 
 // ---------------------------------------------------------------- Global Audio State
@@ -46,8 +47,8 @@ void stopAudio() {
     }
 }
 
-void playAudioFile(const string& filePath, bool loop = false){
-    stopAudio(); // Stop any currently playing song
+void playAudioFile(const string& filePath, bool loop = false) {
+    stopAudio();
 
     if (!g_audioInitialized) {
         cout << " [ERROR] Audio engine is not initialized!\n";
@@ -59,7 +60,6 @@ void playAudioFile(const string& filePath, bool loop = false){
         return;
     }
 
-    // Verify if file actually exists on disk
     ifstream checkFile(filePath);
     if (!checkFile.is_open()) {
         cout << " [ERROR] Cannot open file: \"" << filePath << "\"\n";
@@ -70,18 +70,53 @@ void playAudioFile(const string& filePath, bool loop = false){
 
     ma_result result = ma_sound_init_from_file(&g_engine, filePath.c_str(), 0, NULL, NULL, &g_currentSound);
     if (result == MA_SUCCESS) {
-    g_soundLoaded = true;
-
-    ma_sound_set_looping(&g_currentSound,
-                         loop ? MA_TRUE : MA_FALSE);
-
-    ma_sound_start(&g_currentSound);
-
-    cout << " [SUCCESS] Sound stream started!\n";
-    cout << " [PLAYING AUDIO] " << filePath << "\n";
-} else {
+        g_soundLoaded = true;
+        ma_sound_set_looping(&g_currentSound, loop ? MA_TRUE : MA_FALSE);
+        ma_sound_start(&g_currentSound);
+        cout << " [SUCCESS] Sound stream started!\n";
+        cout << " [PLAYING AUDIO] " << filePath << "\n";
+    } else {
         cout << " [ERROR] miniaudio failed to decode: " << filePath << " (Error code: " << result << ")\n";
     }
+}
+
+// ---------------------------------------------------------------- Online Fetcher (yt-dlp)
+string fetchAudioTrack(const string& searchQuery) {
+    if (!fs::exists("cache")) {
+        fs::create_directory("cache");
+    }
+
+    string outputPath = "cache/temp_track.mp3";
+
+    if (fs::exists(outputPath)) {
+        try {
+            fs::remove(outputPath);
+        } catch (...) {}
+    }
+
+    cout << "\n [ONLINE FETCH] searching online for \"" << searchQuery << "\"...\n";
+    cout << " please wait, this may take a while...\n";
+
+    // 1. SoundCloud Search (scsearch1:) - fast, bypasses YouTube bot checks
+    string scCmd = "yt-dlp \"scsearch1:" + searchQuery + "\" -x --audio-format mp3 -o \"" + outputPath + "\" --no-playlist --quiet";
+    int res = system(scCmd.c_str());
+
+    if (res == 0 && fs::exists(outputPath) && fs::file_size(outputPath) > 0) {
+        cout << " [SUCCESS] Audio downloaded to: " << outputPath << "\n";
+        return outputPath;
+    }
+
+    // 2. YouTube Search Fallback (ytsearch1:)
+    string ytCmd = "yt-dlp \"ytsearch1:" + searchQuery + "\" -x --audio-format mp3 -o \"" + outputPath + "\" --no-playlist --quiet";
+    res = system(ytCmd.c_str());
+
+    if (res == 0 && fs::exists(outputPath) && fs::file_size(outputPath) > 0) {
+        cout << " [SUCCESS] Audio downloaded to: " << outputPath << "\n";
+        return outputPath;
+    }
+
+    cout << " [ERROR] Failed to fetch online track.\n";
+    return "";
 }
 
 // ---------------------------------------------------------------- Helpers
@@ -287,7 +322,6 @@ class Playlist {
         printSong(n->song);
         cout << "\n";
 
-        // Play actual audio track
         if (!n->song.filePath.empty()) {
             playAudioFile(n->song.filePath, repeat_ == RepeatMode::One);
         } else {
@@ -320,100 +354,47 @@ public:
         return true;
     }
 
-   bool removeSong(const string& key) {
-
-    if (key.empty()) {
-        cout << " Please enter a song title or position.\n";
-        return false;
-    }
-
-    Node* target = nullptr;
-
-    // Search by position
-    if (allDigits(key)) {
-
-        size_t pos;
-
-        try {
-            pos = stoul(key);
-        }
-        catch (...) {
-            cout << " Invalid position.\n";
-            return false;
-        }
-
-        if (pos < 1 || pos > size_) {
-            cout << " Invalid song position.\n";
-            return false;
-        }
-
-        target = head_;
-
-        for (size_t i = 1; i < pos; i++) {
-            target = target->next;
-        }
-    }
-
-    // Search by title
-    else {
-
-        string k = toLower(key);
-
-        for (Node* n = head_; n != nullptr; n = n->next) {
-
-            if (toLower(n->song.title) == k) {
-                target = n;
-                break;
+    bool removeSong(const string& key) {
+        Node* target = nullptr;
+        if (allDigits(key)) {
+            size_t pos = stoul(key);
+            if (pos >= 1 && pos <= size_) {
+                target = head_;
+                for (size_t i = 1; i < pos; ++i) target = target->next;
+            }
+        } else {
+            string k = toLower(key);
+            for (Node* n = head_; n; n = n->next) {
+                if (toLower(n->song.title) == k) {
+                    target = n;
+                    break;
+                }
             }
         }
+        if (!target) {
+            cout << " Song not found.\n";
+            return false;
+        }
+        saveState();
+        Song removed = target->song;
+        if (target->prev) target->prev->next = target->next;
+        else head_ = target->next;
+        if (target->next) target->next->prev = target->prev;
+        else tail_ = target->prev;
+
+        if (current_ == target) {
+            stopAudio();
+            current_ = target->next ? target->next : target->prev;
+        }
+
+        delete target;
+        --size_;
+        cout << " Removed: ";
+        printSong(removed);
+        cout << "\n";
+        return true;
     }
 
-    // Song not found
-    if (target == nullptr) {
-        cout << " Song not found.\n";
-        return false;
-    }
-
-    // Save playlist for undo
-    saveState();
-
-    Song removed = target->song;
-
-    // Stop audio if removing current song
-    if (current_ == target) {
-        stopAudio();
-    }
-
-    // Update previous pointer
-    if (target->prev != nullptr) {
-        target->prev->next = target->next;
-    }
-    else {
-        head_ = target->next;
-    }
-
-    // Update next pointer
-    if (target->next != nullptr) {
-        target->next->prev = target->prev;
-    }
-    else {
-        tail_ = target->prev;
-    }
-
-    // Update current song pointer
-    if (current_ == target) {
-        current_ = target->next ? target->next : target->prev;
-    }
-
-    delete target;
-    size_--;
-
-    cout << " Removed: ";
-    printSong(removed);
-    cout << "\n";
-
-    return true;
-}
     void play() {
         if (empty()) {
             cout << " Playlist is empty. Please add songs first!\n";
@@ -624,34 +605,44 @@ public:
 
 // ---------------------------------------------------------------- Menus
 static void addSongFlow(Playlist& pl) {
-    Song s;
-    s.title = readLine(" Title: ");
-    s.artist = readLine(" Artist: ");
-    if (s.title.empty() || s.artist.empty()) {
-        cout << " Title and artist cannot be empty.\n";
-        return;
+    cout << "\n 1. add local song file\n";
+    cout << " 2. search for song online\n";
+    int choice = readInt(" Choice: ", 1, 2);
+
+    if (choice == 1) {
+        Song s;
+        s.title = readLine(" Title: ");
+        s.artist = readLine(" Artist: ");
+        if (s.title.empty() || s.artist.empty()) {
+            cout << " Title and artist cannot be empty.\n";
+            return;
+        }
+        while (true) {
+            string d = readLine(" Duration (m:ss or seconds): ");
+            s.duration = parseDuration(d);
+            if (s.duration > 0) break;
+            cout << " Invalid duration.\n";
+        }
+        s.filePath = readLine(" Audio File Path (e.g. track.mp3 or press Enter to skip): ");
+        pl.addSong(s);
+    } else {
+        Song s;
+        s.title = readLine(" Song title: ");
+        s.artist = readLine(" Artist (or press Enter to skip): ");
+        if (s.title.empty()) {
+            cout << " Song title cannot be empty.\n";
+            return;
+        }
+        string query = s.title;
+        if (!s.artist.empty()) query += " " + s.artist;
+
+        string fetchedPath = fetchAudioTrack(query);
+        if (!fetchedPath.empty()) {
+            s.duration = 180;
+            s.filePath = fetchedPath;
+            pl.addSong(s);
+        }
     }
-    while (true) {
-        string d = readLine(" Duration (m:ss or seconds): ");
-        s.duration = parseDuration(d);
-        if (s.duration > 0) break;
-        cout << " Invalid duration.\n";
-    }
-
-    s.filePath = readLine(" Audio File Path (e.g. Songs/song1.mp3 or press Enter to skip): ");
-
-    pl.addSong(s);
-}
-
-static void loadSamples(Playlist& pl) {
-    const Song samples[] = {
-        {"Blinding Lights", "The Weeknd", 200, "Songs/song1.mp3"},
-        {"Shape of You", "Ed Sheeran", 234, "Songs/song2.mp3"},
-        {"Believer", "Imagine Dragons", 204, "Songs/song3.mp3"},
-        {"Levitating", "Dua Lipa", 203, "Songs/song4.mp3"},
-        {"Counting Stars", "OneRepublic", 257, "Songs/song5.mp3"}
-    };
-    for (const auto& s : samples) pl.addSong(s);
 }
 
 static void playlistMenu(Playlist& pl) {
@@ -663,9 +654,9 @@ static void playlistMenu(Playlist& pl) {
              << " 7. Set repeat mode            8. Search songs\n"
              << " 9. Sort songs                10. Undo\n"
              << "11. Redo                      12. Display playlist details\n"
-             << "13. Song information          14. Load sample songs\n"
-             << "15. Stop Audio Playback        0. Back\n";
-        int choice = readInt("Choice: ", 0, 15);
+             << "13. Song information          14. Stop Audio Playback\n"
+             << " 0. Back\n";
+        int choice = readInt("Choice: ", 0, 14);
         switch (choice) {
             case 1: addSongFlow(pl); pauseConsole(); break;
             case 2: {
@@ -706,8 +697,7 @@ static void playlistMenu(Playlist& pl) {
             case 11: pl.redo(); pauseConsole(); break;
             case 12: pl.display(); pauseConsole(); break;
             case 13: pl.showCurrent(); pauseConsole(); break;
-            case 14: loadSamples(pl); pauseConsole(); break;
-            case 15: stopAudio(); cout << " Audio playback stopped.\n"; pauseConsole(); break;
+            case 14: stopAudio(); cout << " Audio playback stopped.\n"; pauseConsole(); break;
             case 0: stopAudio(); return;
         }
     }
@@ -789,7 +779,7 @@ int main() {
                     if (um.isUsernameTaken(n)) {
                         cout << " [ERROR] The username \"" << n << "\" is already taken. Please choose a different username!\n";
                     } else {
-                        break; // Available username selected!
+                        break;
                     }
                 }
                 string p;
@@ -818,4 +808,3 @@ int main() {
         }
     }
 }
-
