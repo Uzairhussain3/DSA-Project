@@ -1,5 +1,9 @@
+// ============================================================================
+// Music Playlist Manager (C++17) with Live miniaudio Playback (v12)
+// ============================================================================
 #define MINIAUDIO_IMPLEMENTATION
 #include "miniaudio.h"
+
 #include <iostream>
 #include <string>
 #include <vector>
@@ -79,6 +83,7 @@ bool playAudioFile(const string& filePath) {
         cout << " [ERROR] miniaudio failed to decode: " << filePath << " (Error code: " << result << ")\n";
         return false;
     }
+
     g_soundLoaded = true;
     ma_sound_start(&g_currentSound);
     cout << " [PLAYING AUDIO] " << filePath << "\n";
@@ -105,6 +110,7 @@ string fetchAudioTrack(const string& searchQuery) {
     for (const string source : {"scsearch1:", "ytsearch1:"}) {
         string cmd = "yt-dlp \"" + source + searchQuery + "\" -x --audio-format mp3 -o \"" + outputPath + "\" --no-playlist --quiet";
         int res = system(cmd.c_str());
+
         if (res == 0 && fs::exists(outputPath) && fs::file_size(outputPath) > 0) {
             cout << " [SUCCESS] Audio downloaded to: " << outputPath << "\n";
             return outputPath;
@@ -322,6 +328,7 @@ class Playlist {
     bool playNode(Node* n) {
         current_ = n;
         g_activePlaylist = this;
+
         stopAudio();
         cout << "\n Now playing: ";
         printSong(n->song);
@@ -411,7 +418,21 @@ public:
             cout << " Playlist is empty. Please add songs first!\n";
             return;
         }
-        playNode(current_ ? current_ : head_);
+
+        // Display list of songs so the user can choose which one to play
+        display();
+        int choice = readInt(" Enter song number to play (0 to cancel): ", 0, static_cast<int>(size_));
+        if (choice == 0) {
+            cout << " Playback cancelled.\n";
+            return;
+        }
+
+        Node* target = head_;
+        for (int i = 1; i < choice; ++i) {
+            target = target->next;
+        }
+
+        playNode(target);
     }
 
     // Manual next: always moves forward, last song wraps to first
@@ -447,30 +468,28 @@ public:
         Lock lock(g_mutex);
         if (!current_) { stopAudio(); return; }
         if (repeat_ == RepeatMode::One) { playNode(current_); return; }
+
         Node* n = current_;
         for (size_t tried = 0; tried < size_; ++tried) {
             n = n->next ? n->next : (repeat_ == RepeatMode::All ? head_ : nullptr);
             if (!n) break;
             if (playNode(n)) return; // songs that cannot play are skipped
         }
+
         cout << "\n Playback finished.\n";
         stopAudio();
     }
 
-    
-void setRepeat(RepeatMode m) {
-    repeat_ = m;
-
-    if (g_soundLoaded) {
-        ma_sound_set_looping(
-            &g_currentSound,
-            repeat_ == RepeatMode::One ? MA_TRUE : MA_FALSE
-        );
+    void setRepeat(RepeatMode m) {
+        repeat_ = m;
+        if (g_soundLoaded) {
+            ma_sound_set_looping(
+                &g_currentSound,
+                repeat_ == RepeatMode::One ? MA_TRUE : MA_FALSE
+            );
+        }
+        cout << " Repeat mode: " << repeatName() << "\n";
     }
-
-    cout << " Repeat mode: " << repeatName() << "\n";
-}
-
 
     string repeatName() const {
         switch (repeat_) {
@@ -523,7 +542,6 @@ void setRepeat(RepeatMode m) {
                 ++found;
             }
         }
-
         if (!found) cout << " No matching songs.\n";
         else cout << " " << found << " match(es) found.\n";
     }
@@ -588,8 +606,7 @@ void setRepeat(RepeatMode m) {
         int total = 0;
         for (Node* n = head_; n; n = n->next) total += n->song.duration;
 
-        // total as h:mm:ss once it reaches one hour (otherwise m:ss as before)
-        char totalBuf[32];
+        char totalBuf[64];
         if (total >= 3600)
             snprintf(totalBuf, sizeof(totalBuf), "%d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60);
         else
@@ -608,8 +625,9 @@ void setRepeat(RepeatMode m) {
             const string& path = n->song.filePath;
             error_code ec;
             const char* audioTag = path.empty() ? ""
-                                 : fs::is_regular_file(fs::path(path), ec) ? " [Audio Attached]"
-                                                                           : " [Audio Missing]";
+                : fs::is_regular_file(fs::path(path), ec) ? " [Audio Attached]"
+                : " [Audio Missing]";
+
             cout << (n == current_ ? " [*] " : "     ") << i << ". " << n->song.title << " | "
                  << n->song.artist << " | " << fmtDuration(n->song.duration) << audioTag << "\n";
         }
@@ -623,7 +641,6 @@ void setRepeat(RepeatMode m) {
             cout << " Play a song first (option 3).\n";
             return;
         }
-
         size_t position = 1;
         for (Node* n = head_; n && n != current_; n = n->next) ++position;
 
@@ -634,7 +651,7 @@ void setRepeat(RepeatMode m) {
         const string& path = current_->song.filePath;
         error_code ec;
         string audioInfo = path.empty() ? "None"
-                         : path + (fs::is_regular_file(fs::path(path), ec) ? " (found)" : " (missing)");
+            : path + (fs::is_regular_file(fs::path(path), ec) ? " (found)" : " (missing)");
 
         cout << " Current song:\n Position: " << position << " of " << size_
              << "\n Title : " << current_->song.title
@@ -662,12 +679,15 @@ public:
             }
         }
     }) {}
+
     void stop() {
         running_ = false;
         if (worker_.joinable()) worker_.join();
     }
+
     ~AutoPlayer() { stop(); }
 };
+
 static AutoPlayer g_autoPlayer;
 
 // ---------------------------------------------------------------- Users
@@ -759,7 +779,7 @@ static void playlistMenu(Playlist& pl) {
     while (true) {
         cout << "\n=== Playlist: " << pl.name() << " ===\n"
              << " 1. Add song                   2. Remove song\n"
-             << " 3. Play / current song        4. Next song\n"
+             << " 3. Play / select song         4. Next song\n"
              << " 5. Previous song              6. Shuffle\n"
              << " 7. Set repeat mode            8. Search songs\n"
              << " 9. Sort songs                10. Undo\n"
