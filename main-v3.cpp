@@ -1,6 +1,3 @@
-// ============================================================================
-// Music Playlist Manager (C++17) with Live miniaudio Playback (v12)
-// ============================================================================
 #define MINIAUDIO_IMPLEMENTATION
 #include "miniaudio.h"
 
@@ -457,10 +454,27 @@ public:
             cout << " Playlist is empty.\n";
             return;
         }
-        if (!current_) playNode(tail_);
-        else if (current_->prev) playNode(current_->prev);
-        else if (repeat_ != RepeatMode::Off) playNode(tail_);
-        else cout << " Already at the first song.\n";
+
+        Node* target = tail_;
+        if (current_) {
+            if (current_->prev) target = current_->prev;
+            else if (repeat_ == RepeatMode::Off) {
+                cout << " Already at the first song.\n";
+                return;
+            }
+        }
+
+        // Same song already loaded (one-song playlist): rewind, don't reload
+        if (target == current_ && g_soundLoaded) {
+            ma_sound_seek_to_pcm_frame(&g_currentSound, 0);
+            ma_sound_start(&g_currentSound);
+            cout << " Restarting: ";
+            printSong(target->song);
+            cout << "\n";
+            return;
+        }
+
+        playNode(target);
     }
 
     // Called by the auto-play thread when a song finishes
@@ -506,12 +520,24 @@ public:
             return;
         }
         saveState();
-        vector<Song> v = toVector();
-        for (int i = static_cast<int>(v.size()) - 1; i > 0; --i) {
-            uniform_int_distribution<int> d(0, i);
-            swap(v[i], v[d(rng_)]);
+
+        // Shuffle node pointers instead of copying songs
+        vector<Node*> nodes;
+        nodes.reserve(size_);
+        for (Node* n = head_; n; n = n->next) nodes.push_back(n);
+
+        for (size_t i = nodes.size() - 1; i > 0; --i) {
+            uniform_int_distribution<size_t> d(0, i);
+            swap(nodes[i], nodes[d(rng_)]);
         }
-        rebuild(v);
+
+        // Relink the existing nodes in their new order
+        for (size_t i = 0; i < nodes.size(); ++i) {
+            nodes[i]->prev = i > 0 ? nodes[i - 1] : nullptr;
+            nodes[i]->next = i + 1 < nodes.size() ? nodes[i + 1] : nullptr;
+        }
+        head_ = nodes.front();
+        tail_ = nodes.back();
         cout << " Playlist shuffled.\n";
     }
 
