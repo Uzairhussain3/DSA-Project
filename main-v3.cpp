@@ -457,11 +457,20 @@ public:
         stopAudio();
     }
 
-    void setRepeat(RepeatMode m) {
-        Lock lock(g_mutex);
-        repeat_ = m;
-        cout << " Repeat mode: " << repeatName() << "\n";
+    
+void setRepeat(RepeatMode m) {
+    repeat_ = m;
+
+    if (g_soundLoaded) {
+        ma_sound_set_looping(
+            &g_currentSound,
+            repeat_ == RepeatMode::One ? MA_TRUE : MA_FALSE
+        );
     }
+
+    cout << " Repeat mode: " << repeatName() << "\n";
+}
+
 
     string repeatName() const {
         switch (repeat_) {
