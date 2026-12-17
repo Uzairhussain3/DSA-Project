@@ -1,3 +1,6 @@
+// ============================================================================
+// Music Playlist Manager (C++17) with Live miniaudio Playback (v12)
+// ============================================================================
 #define MINIAUDIO_IMPLEMENTATION
 #include "miniaudio.h"
 
@@ -85,6 +88,18 @@ bool playAudioFile(const string& filePath) {
     ma_sound_start(&g_currentSound);
     cout << " [PLAYING AUDIO] " << filePath << "\n";
     return true;
+}
+
+// Reads the real length of an audio file in seconds (0 if it cannot be determined)
+static int probeDurationSeconds(const string& filePath) {
+    ma_decoder dec;
+    if (ma_decoder_init_file(filePath.c_str(), NULL, &dec) != MA_SUCCESS) return 0;
+    ma_uint64 frames = 0;
+    ma_decoder_get_length_in_pcm_frames(&dec, &frames);
+    ma_uint32 rate = dec.outputSampleRate;
+    ma_decoder_uninit(&dec);
+    if (rate == 0 || frames == 0) return 0;
+    return static_cast<int>((frames + rate - 1) / rate);
 }
 
 // ---------------------------------------------------------------- Online Fetcher (yt-dlp)
@@ -262,13 +277,20 @@ class Playlist {
         explicit Node(const Song& s) : song(s) {}
     };
 
+    // One undo/redo entry: a full copy of the playlist plus a label of the action
+    struct Snapshot {
+        vector<Song> songs;
+        string label;
+    };
+    static const size_t MAX_HISTORY = 50;
+
     string name_;
     Node* head_ = nullptr;
     Node* tail_ = nullptr;
     Node* current_ = nullptr;
     size_t size_ = 0;
     RepeatMode repeat_ = RepeatMode::All; // last song -> first song
-    stack<vector<Song>> undo_, redo_;
+    deque<Snapshot> undo_, redo_;
     RecentlyPlayed* recent_;
     mt19937 rng_{random_device{}()};
 
@@ -314,13 +336,19 @@ class Playlist {
                     break;
                 }
             }
+            // The playing song no longer exists in the restored list: stop its audio
+            if (!current_) stopAudio();
         }
     }
 
-    void saveState() {
-        undo_.push(toVector());
-        redo_ = stack<vector<Song>>();
+    void saveState(const string& label) {
+        undo_.push_back({toVector(), label});
+        if (undo_.size() > MAX_HISTORY) undo_.pop_front();
+        redo_.clear();
     }
+
+    // True only while this playlist's current song is actually loaded in the audio engine
+    bool isPlaying() const { return g_soundLoaded && g_activePlaylist == this; }
 
     bool playNode(Node* n) {
         current_ = n;
@@ -335,7 +363,8 @@ class Playlist {
         if (!n->song.filePath.empty()) started = playAudioFile(n->song.filePath);
         else cout << " (No audio file attached to this song)\n";
 
-        if (recent_) recent_->add(n->song);
+        // Only songs that really started are added to the history
+        if (started && recent_) recent_->add(n->song);
         return started;
     }
 
@@ -359,7 +388,7 @@ public:
                 return false;
             }
         }
-        saveState();
+        saveState("Add song");
         append(s);
         cout << " Added: ";
         printSong(s);
@@ -389,7 +418,7 @@ public:
             cout << " Song not found.\n";
             return false;
         }
-        saveState();
+        saveState("Remove song");
         Song removed = target->song;
         if (target->prev) target->prev->next = target->next;
         else head_ = target->next;
@@ -398,7 +427,7 @@ public:
 
         if (current_ == target) {
             stopAudio();
-            current_ = target->next ? target->next : target->prev;
+            current_ = nullptr; // nothing is playing now, so no stale "current" song
         }
 
         delete target;
@@ -410,20 +439,30 @@ public:
     }
 
     void play() {
-        Lock lock(g_mutex);
-        if (empty()) {
-            cout << " Playlist is empty. Please add songs first!\n";
-            return;
+        int count = 0;
+        {
+            Lock lock(g_mutex);
+            if (empty()) {
+                cout << " Playlist is empty. Please add songs first!\n";
+                return;
+            }
+            // Display list of songs so the user can choose which one to play
+            display();
+            count = static_cast<int>(size_);
         }
 
-        // Display list of songs so the user can choose which one to play
-        display();
-        int choice = readInt(" Enter song number to play (0 to cancel): ", 0, static_cast<int>(size_));
+        // Prompt WITHOUT holding the lock, so auto-play is not blocked while the user types
+        int choice = readInt(" Enter song number to play (0 to cancel): ", 0, count);
         if (choice == 0) {
             cout << " Playback cancelled.\n";
             return;
         }
 
+        Lock lock(g_mutex);
+        if (choice > static_cast<int>(size_)) {
+            cout << " Song not found.\n";
+            return;
+        }
         Node* target = head_;
         for (int i = 1; i < choice; ++i) {
             target = target->next;
@@ -519,7 +558,7 @@ public:
             cout << " Need at least 2 songs to shuffle.\n";
             return;
         }
-        saveState();
+        saveState("Shuffle");
 
         // Shuffle node pointers instead of copying songs
         vector<Node*> nodes;
@@ -578,7 +617,7 @@ public:
             cout << " Need at least 2 songs to sort.\n";
             return;
         }
-        saveState();
+        saveState("Sort");
         vector<Song> v = toVector();
         SongLess less;
         switch (key) {
@@ -607,11 +646,12 @@ public:
             cout << " Nothing to undo.\n";
             return;
         }
-        redo_.push(toVector());
-        vector<Song> prev = undo_.top();
-        undo_.pop();
-        rebuild(prev);
-        cout << " Undo successful.\n";
+        Snapshot snap = move(undo_.back());
+        undo_.pop_back();
+        redo_.push_back({toVector(), snap.label});
+        if (redo_.size() > MAX_HISTORY) redo_.pop_front();
+        rebuild(snap.songs);
+        cout << " Undid: " << snap.label << "\n";
     }
 
     void redo() {
@@ -620,11 +660,12 @@ public:
             cout << " Nothing to redo.\n";
             return;
         }
-        undo_.push(toVector());
-        vector<Song> nxt = redo_.top();
-        redo_.pop();
-        rebuild(nxt);
-        cout << " Redo successful.\n";
+        Snapshot snap = move(redo_.back());
+        redo_.pop_back();
+        undo_.push_back({toVector(), snap.label});
+        if (undo_.size() > MAX_HISTORY) undo_.pop_front();
+        rebuild(snap.songs);
+        cout << " Redid: " << snap.label << "\n";
     }
 
     void display() const {
@@ -640,7 +681,8 @@ public:
 
         cout << "\n Playlist: " << name_ << "\n";
         cout << " Songs: " << size_ << " Total duration: " << totalBuf
-             << " Repeat: " << repeatName() << "\n";
+             << " Repeat: " << repeatName()
+             << " Status: " << (isPlaying() ? "Playing" : "Stopped") << "\n";
         if (empty()) {
             cout << " (empty)\n";
             return;
@@ -654,11 +696,13 @@ public:
                 : fs::is_regular_file(fs::path(path), ec) ? " [Audio Attached]"
                 : " [Audio Missing]";
 
-            cout << (n == current_ ? " [*] " : "     ") << i << ". " << n->song.title << " | "
+            // [*] only marks a song that is actually playing
+            bool marker = (n == current_ && isPlaying());
+            cout << (marker ? " [*] " : "     ") << i << ". " << n->song.title << " | "
                  << n->song.artist << " | " << fmtDuration(n->song.duration) << audioTag << "\n";
         }
         cout << " ------------------------------------------------------------\n";
-        cout << " [*] = current song\n";
+        cout << " [*] = currently playing song\n";
     }
 
     void showCurrent() const {
@@ -679,13 +723,15 @@ public:
         string audioInfo = path.empty() ? "None"
             : path + (fs::is_regular_file(fs::path(path), ec) ? " (found)" : " (missing)");
 
-        cout << " Current song:\n Position: " << position << " of " << size_
-             << "\n Title : " << current_->song.title
-             << "\n Artist : " << current_->song.artist
-             << "\n Duration: " << fmtDuration(current_->song.duration)
+        cout << " Current song:\n Position  : " << position << " of " << size_
+             << "\n Title     : " << current_->song.title
+             << "\n Artist    : " << current_->song.artist
+             << "\n Duration  : " << fmtDuration(current_->song.duration)
              << "\n Audio File: " << audioInfo
-             << "\n Previous: " << (prevNode ? prevNode->song.title + (current_->prev ? "" : " (wraps around)") : string("None (first song)"))
-             << "\n Next    : " << (nextNode ? nextNode->song.title + (current_->next ? "" : " (wraps around)") : string("None (last song)"))
+             << "\n Status    : " << (isPlaying() ? "Playing" : "Stopped")
+             << "\n Repeat    : " << repeatName()
+             << "\n Previous  : " << (prevNode ? prevNode->song.title + (current_->prev ? "" : " (wraps around)") : string("None (first song)"))
+             << "\n Next      : " << (nextNode ? nextNode->song.title + (current_->next ? "" : " (wraps around)") : string("None (last song)"))
              << "\n";
     }
 };
@@ -795,7 +841,8 @@ static void addSongFlow(Playlist& pl) {
 
         s.filePath = fetchAudioTrack(query);
         if (!s.filePath.empty()) {
-            s.duration = 180;
+            int real = probeDurationSeconds(s.filePath); // real length instead of a fake value
+            s.duration = real > 0 ? real : 180;          // fallback only if it cannot be read
             pl.addSong(s);
         }
     }
